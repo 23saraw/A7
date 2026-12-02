@@ -2,6 +2,7 @@
 #define PLAN_CHECKER_CC
 
 #include "ParserTypes.h"
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <map>
