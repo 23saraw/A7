@@ -17,6 +17,12 @@ static long numCalls = 0;
 long SFWQuery :: getNumCalls () {return numCalls;}
 void SFWQuery :: resetNumCalls () {numCalls = 0;}
 
+// Stage 3: the memo table.  Keyed by the set of aliases being optimized (see the recursive step
+// for why that alone is a sound key); the value is the pair a real call for that subset returns.
+// Cleared at the top of the single-argument optimizeQueryPlan on every call, memoization on or
+// off, so a later query can never be served a plan computed for a different query's C and A.
+static map <set <string>, pair <LogicalOpPtr, double>> memo;
+
 // collects every identifier in an expression tree, in tree order (LHS, RHS, child)
 static void collectIds (ExprTreePtr e, vector <ExprTreePtr> &ids) {
 	if (e == nullptr)
@@ -65,6 +71,8 @@ static MyDB_SchemaPtr neededAtts (map <string, MyDB_TablePtr> &side, set <string
 // are in tablesToProcess as (name, alias) pairs, and its predicates in getAllPredicates ()
 pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables) {
 
+	memo.clear ();
+
 	// T: the query's tables, keyed by alias, each renamed with MyDB_Table :: alias
 	map <string, MyDB_TablePtr> aliasedTables;
 	for (auto &p : getTables ())
@@ -99,7 +107,23 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_TablePtr> &allTables,
 	MyDB_SchemaPtr totSchema, vector <ExprTreePtr> &allDisjunctions) {
 
+	// the memo key: the set of aliases in T.  Not allTables itself (its values are fixed once
+	// the aliases are known) and not aliasString (two alias sets could join to the same string
+	// if an alias contains an underscore).  Sound because leftCNF/topCNF/leftAtts/rightAtts for
+	// a subset depend only on the subset and the query's original C and A, never on which split
+	// produced the subset -- so the same key always has the same answer.
+	set <string> key;
+	if (memoizationIsOn ()) {
+		for (auto &t : allTables)
+			key.insert (t.first);
+		auto found = memo.find (key);
+		if (found != memo.end ())
+			return found->second;
+	}
+
 	numCalls++;
+
+	pair <LogicalOpPtr, double> result;
 
 	// one table: a scan applying all of C, producing A
 	if (allTables.size () == 1) {
@@ -108,7 +132,10 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		string name = "scan_" + t.first;
 		MyDB_TablePtr outTable = make_shared <MyDB_Table> (name, name, totSchema);
 		LogicalOpPtr op = make_shared <LogicalTableScan> (t.second, outTable, stats, allDisjunctions);
-		return make_pair (op, stats->getTupleCount ());
+		result = make_pair (op, stats->getTupleCount ());
+		if (memoizationIsOn ())
+			memo[key] = result;
+		return result;
 	}
 
 	LogicalOpPtr bestOp = nullptr;
@@ -174,7 +201,10 @@ pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string, MyDB_Tab
 		}
 	}
 
-	return make_pair (bestOp, bestCost);
+	result = make_pair (bestOp, bestCost);
+	if (memoizationIsOn ())
+		memo[key] = result;
+	return result;
 }
 
 #endif

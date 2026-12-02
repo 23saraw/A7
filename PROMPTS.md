@@ -1841,7 +1841,864 @@ verifies and how, or what the memo table's key is and why) must come from
 the student. Where this prompt does not say, ask; do not guess.
 
 <your specification for Stage 3 goes here>
+now memoization. the goal is that each distinct subset of the query's tables gets solved once, no matter how many different splits would otherwise ask for it again.
+
+16. the key. the key is the set of aliases in that call's allTables map, a std::set<string> built from its keys. not the map itself (its values are fixed once you know the aliases) and not a joined string like aliasString, since two alias sets could join to the same string if an alias has an underscore in it.
+
+    this is sound because leftCNF for a subset only keeps the disjunctions whose tables are entirely inside that subset, and topCNF/leftAtts/rightAtts only add back what's needed from outside it. so the C and A for a subset depend only on the subset and the query's original C and A, never on which split got you there.
+
+    i checked this on E6 (part p, supplier s, lineitem l, partsupp ps, orders o, nation n): the subset {s, n} can show up as the left of a split against {p, l, ps, o}, or as the right of that same split reversed. either way its CNF is just s.s_nationkey = n.n_nationkey, the one predicate entirely inside {s, n}, and its atts are whatever the root needs from s and n plus n.n_nationkey for that same predicate. same both times.
+
+17. the value. the value is the pair<LogicalOpPtr, double> a real call for that subset returns, nothing recomputed. since 16 says the subset's C and A never change, a second call would just redo the same search and find the same answer, so caching it changes nothing but the time it takes.
+
+18. when it's created and emptied. it's a static map<set<string>, pair<LogicalOpPtr, double>> at file scope in SFWQuery.cc, next to numCalls, since it can't be a parameter of the recursive step (that signature is in SFWQuery.h, which stage 3 can't touch). it's cleared at the top of the single-argument optimizeQueryPlan every time that function runs, memoization on or off. if it survived between queries, a later query reusing an alias (say another query that also aliases a table as l) could get served a plan computed for a totally different C and A.
+
+    the recursive step only touches it when memoizationIsOn () is true: look up the key before numCalls++, return the cached pair on a hit with no increment. on a miss, or with memoization off, do the work and increment numCalls as before, then store the result if memoization is on. same rule for the one-table case, so a single table repeated across splits is also only solved once.
+
+tests go in Main/OptTest/source/StudentQUnitStage3.cc using the format already in that file. it already has test 1, E4 with and without memoization, keep it and renumber if you need to. propose your final test list first and wait for my approval before writing any code. here's what i want covered.
+
+- every query in Queries.h with 2 or more tables, with memoization on vs off (Optimized's third argument): same cost (closeEnough at 1e-6) both ways, and o.check (allTables) true both ways.
+- with memoization on, the call count for an n-table query is exactly 2^n - 1, since every non-empty subset is solved exactly once: M1 = 3, M4 = 3, E4 = 7, E5 = 31, E6 = 63, E7 = 127.
+- without.calls still matches what stage 1 already measured (M1 = 5, E4 = 37, E5 = 4501), confirming memoization off is still the exact old behavior.
+- E5's calls without are at least 10x its calls with, E6's are at least 100x, same thresholds as the handout, and E7 with memoization finishes in well under 10 seconds. Optimized already has .seconds.
+- for a query with several repeated subsets, like E6 or E7, the plan with memoization on has the same shape as the plan with memoization off: same set of scan aliases, same output schema at the root, and every predicate (compared by toString, same as stage 2) sitting under the same set of aliases. reuse the stage 1 and 2 helpers for this, and propose whatever new helper you need.
+- running two different Queries.h queries back to back in the same process, for example E1 then E3, or any two that both alias some table with the same letter, still gives each one its own right cost and check, in both orders. this is what should break if the memo table isn't cleared between queries.
+
+once i approve, write it, build, run all the suites including sqlUnitTest with --calls and --no-memo on Examples.sql, and show me the results. everything from stage 1 and 2 should still pass, and the optUnitTest lines that needed memoization should now pass too.
+
+when everything passes and i say go, we'll do these breaking changes one at a time, same process as stages 1 and 2.
+
+1. the memo table is never checked before recomputing, only ever written to.
+2. the memo table is never cleared between queries.
+3. numCalls is incremented even when a call is answered from the memo table.
+
+for each one, back up the code, make the change, show me the diff, run all the suites (stage 1, 2, 3, and optUnitTest), tell me which test caught it, then undo it and rerun to confirm everything's back to normal. stop after each one and wait for me. if nothing catches one, propose a test for it. at the end give me a table of each change and the test that caught it.
 
 <your interactions with the AI for Stage 3 go here, as they happen>
+I'll start by exploring the codebase to understand stages 1 and 2 before
+  working on stage 3.
 
+  Searched for 3 patterns, read 10 files, listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+⏺ Good — o.stmt->getQuery().getTables().size() gives the table count directly,
+  confirmed. I now have everything needed. Let me check the Build setup briefly
+  (scons options) and then present the test plan.
+
+  Searched for 1 pattern, listed 1 directory (ctrl+o to expand)
+
+⏺ I have enough context now. All the design decisions for Stage 3 (memo key,
+  value, lifecycle) were already fully specified in your prompt, so I have no
+  open design questions. Here's my proposed test list for StudentQUnitStage3.cc:
+
+⏺ User answered Claude's questions:
+  ⎿  · Proposed Stage 3 test list for StudentQUnitStage3.cc — approve, reject, 
+     or modify?
+
+     Test 1 (kept from current file): E4 with/without memoization — same cost, 
+     with.calls == 7, without.calls > with.calls.
+
+     Test 2: every query in Queries.h with 2+ tables (table count read via 
+     o.stmt->getQuery().getTables().size(), not hardcoded) — with memoization on
+     and off: both ok(), cost closeEnough (1e-6), and o.check(allTables) true 
+     both ways.
+
+     Test 3: with memoization on, calls == 2^n - 1 exactly for M1=3, M4=3, E4=7,
+     E5=31, E6=63, E7=127.
+
+     Test 4: with memoization off, calls match Stage 1's measured values: M1=5, 
+     E4=37, E5=4501.
+
+     Test 5: E5 without >= 10 * with; E6 without >= 100 * with; E7 with 
+     memoization has .seconds well under 10 (I'll assert < 10).
+
+     Test 6: plan-shape equivalence between memo-on and memo-off for E6 and E7 —
+     same set of scan aliases, same root output schema, and (new helper) the 
+     same set of aliases under the op applying each predicate (matched by 
+     toString across the two independently-built trees, not by pointer).
+
+     Test 7: run E1 then E3, and E3 then E1 (shared alias l), asserting each 
+     still gets its own correct cost and check() in both orders — this is what 
+     would break if the memo table weren't cleared between queries.
+
+     New helpers I'd add to TestHelpers.h: scanAliasSet(plan) -> set<string>, 
+     predicateAliasSets(plan) -> map<string predicate-toString, set<string> 
+     aliases-under-its-op> (built the same way PlanChecker computes 'under', but
+     by predicate text so two separately-built trees can be compared). → 
+     Approve as proposed
+
+⏺ Approved. Now implementing memoization in SFWQuery.cc.
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Added 6 lines
+      17  long SFWQuery :: getNumCalls () {return numCalls;}
+      18  void SFWQuery :: resetNumCalls () {numCalls = 0;}
+      19  
+      20 +// Stage 3: the memo table.  Keyed by the set of aliases being 
+         +optimized (see the recursive step                              
+      21 +// for why that alone is a sound key); the value is the pair a 
+         +real call for that subset returns.                             
+      22 +// Cleared at the top of the single-argument optimizeQueryPlan 
+         +on every call, memoization on or                               
+      23 +// off, so a later query can never be served a plan computed fo
+         +r a different query's C and A.                                 
+      24 +static map <set <string>, pair <LogicalOpPtr, double>> memo;   
+      25 +                                                               
+      26  // collects every identifier in an expression tree, in tree ord
+          er (LHS, RHS, child)
+      27  static void collectIds (ExprTreePtr e, vector <ExprTreePtr> &id
+          s) {
+      28    if (e == nullptr)
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Added 2 lines
+      71  // are in tablesToProcess as (name, alias) pairs, and its predi
+          cates in getAllPredicates ()
+      72  pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map 
+          <string, MyDB_TablePtr> &allTables) {
+      73  
+      74 +  memo.clear ();                                               
+      75 +                                                               
+      76    // T: the query's tables, keyed by alias, each renamed with M
+          yDB_Table :: alias
+      77    map <string, MyDB_TablePtr> aliasedTables;
+      78    for (auto &p : getTables ())
+
+⏺ Now the recursive step itself:
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Added 20 lines, removed 1 line
+      107  pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map
+            <string, MyDB_TablePtr> &allTables,
+      108    MyDB_SchemaPtr totSchema, vector <ExprTreePtr> &allDisjuncti
+           ons) {
+      109  
+      110 +  // the memo key: the set of aliases in T.  Not allTables its
+          +elf (its values are fixed once                                
+      111 +  // the aliases are known) and not aliasString (two alias set
+          +s could join to the same string                               
+      112 +  // if an alias contains an underscore).  Sound because leftC
+          +NF/topCNF/leftAtts/rightAtts for                              
+      113 +  // a subset depend only on the subset and the query's origin
+          +al C and A, never on which split                              
+      114 +  // produced the subset -- so the same key always has the sam
+          +e answer.                                                     
+      115 +  set <string> key;                                           
+      116 +  if (memoizationIsOn ()) {                                   
+      117 +    for (auto &t : allTables)                                 
+      118 +      key.insert (t.first);                                   
+      119 +    auto found = memo.find (key);                             
+      120 +    if (found != memo.end ())                                 
+      121 +      return found->second;                                   
+      122 +  }                                                           
+      123 +                                                              
+      124    numCalls++;
+      125  
+      126 +  pair <LogicalOpPtr, double> result;                         
+      127 +                                                              
+      128    // one table: a scan applying all of C, producing A
+      129    if (allTables.size () == 1) {
+      130      auto &t = *allTables.begin ();
+     ...
+      132      string name = "scan_" + t.first;
+      133      MyDB_TablePtr outTable = make_shared <MyDB_Table> (name, n
+           ame, totSchema);
+      134      LogicalOpPtr op = make_shared <LogicalTableScan> (t.second
+           , outTable, stats, allDisjunctions);
+      119 -    return make_pair (op, stats->getTupleCount ());           
+      135 +    result = make_pair (op, stats->getTupleCount ());         
+      136 +    if (memoizationIsOn ())                                   
+      137 +      memo[key] = result;                                     
+      138 +    return result;                                            
+      139    }
+      140  
+      141    LogicalOpPtr bestOp = nullptr;
+
+⏺ Now update the final return of the join case:
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Added 4 lines, removed 1 line
+      201      }
+      202    }
+      203  
+      204 -  return make_pair (bestOp, bestCost);                        
+      204 +  result = make_pair (bestOp, bestCost);                      
+      205 +  if (memoizationIsOn ())                                     
+      206 +    memo[key] = result;                                       
+      207 +  return result;                                              
+      208  }
+      209  
+      210  #endif
+
+⏺ Let me review the full file once more to confirm correctness:
+
+  Read 1 file (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ That diagnostic noise is just the standalone linter missing the project's
+  include paths (same as before my edit) — not a real error. Let's build it
+  properly with scons.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Good, option 5 builds the Stage 3 tests. Let's build options 1, 2, 3, 4, and 5
+  to verify everything compiles before writing the Stage 3 tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Built fine. Now let's build options 2, 3, and 4 to confirm nothing regressed,
+  then run them.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ All compile cleanly. Now let's run these test suites to confirm the
+  memoization change didn't break anything, before writing the Stage 3 tests.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 133 Stage 1 tests pass (including the check lines, which only work now
+  that Stage 2 is done). Let's run Stage 2 and optUnitTest too.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Now let's add the two new helpers to TestHelpers.h.
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/OptTest/headers/TestHelpers.h)
+  ⎿  Added 37 lines
+      248      output != nullptr ? output : s->getOutputTable (), stats !
+           = nullptr ? stats : s->getStats (), p);
+      249  }
+      250  
+      251 +/***** Stage 3: comparing plan shape across memoization on/off
+          + *****/                                                       
+      252 +                                                              
+      253 +// the scan aliases under every op, bottom up                 
+      254 +inline void aliasesUnder (LogicalOpPtr op, map <LogicalOp *, s
+          +et <string>> &under) {                                        
+      255 +  if (op->isTableScan ()) {                                   
+      256 +    under[op.get ()] = {scanAlias (op->toTableScan ())};      
+      257 +    return;                                                   
+      258 +  }                                                           
+      259 +  LogicalJoin *j = op->toJoin ();                             
+      260 +  aliasesUnder (j->getLeftInput (), under);                   
+      261 +  aliasesUnder (j->getRightInput (), under);                  
+      262 +  set <string> u = under[j->getLeftInput ().get ()];          
+      263 +  for (auto &a : under[j->getRightInput ().get ()])           
+      264 +    u.insert (a);                                             
+      265 +  under[op.get ()] = u;                                       
+      266 +}                                                             
+      267 +                                                              
+      268 +// the set of scan aliases anywhere in a plan                 
+      269 +inline set <string> scanAliasSet (LogicalOpPtr plan) {        
+      270 +  set <string> res;                                           
+      271 +  for (auto &s : scans (plan))                                
+      272 +    res.insert (scanAlias (s));                               
+      273 +  return res;                                                 
+      274 +}                                                             
+      275 +                                                              
+      276 +// for every predicate applied somewhere in the plan (keyed by
+          + toString, so two separately built                            
+      277 +// plans can be compared), the set of scan aliases under the o
+          +p that applies it                                             
+      278 +inline map <string, set <string>> predicateAliasSets (LogicalO
+          +pPtr plan) {                                                  
+      279 +  map <LogicalOp *, set <string>> under;                      
+      280 +  aliasesUnder (plan, under);                                 
+      281 +  map <string, set <string>> res;                             
+      282 +  for (auto &op : collectOps (plan))                          
+      283 +    for (auto &p : opPredicates (op))                         
+      284 +      res[p->toString ()] = under[op.get ()];                 
+      285 +  return res;                                                 
+      286 +}                                                             
+      287 +                                                              
+      288  // relative comparison of two costs
+      289  inline bool closeEnough (double a, double b, double rel = 1e-6
+           ) {
+      290    double m = max (1.0, max (fabs (a), fabs (b)));
+
+⏺ Now I'll write the full Stage 3 test file.
+
+⏺ Write(~/Desktop/College/COMP432/A7/Main/OptTest/source/StudentQUnitStage3.cc)
+  ⎿  Added 157 lines
+       69    FALLTHROUGH_INTENDED;
+       70    if (runOne) break;
+       71  
+       72 +  case 2:                                                     
+       73 +  {                                                           
+       74 +    // every query in Queries.h with two or more tables (found
+          + by asking the parsed query                                   
+       75 +    // itself, not by hard-coding which ones those are): with 
+          +and without memoization, the                                  
+       76 +    // cost must agree and checkPlan must accept both plans   
+       77 +    cout << "TEST 2...every 2+-table query, with vs without me
+          +moization..." << flush;                                       
+       78 +    int total = 0, good = 0;                                  
+       79 +    for (auto &q : allQueries ()) {                           
+       80 +      Optimized with (allTables, q.sql, true);                
+       81 +      Optimized without (allTables, q.sql, false);            
+       82 +      if (!with.ok () || !without.ok ()) {                    
+       83 +        cout << "\n  " << q.name << " did not optimize" << flu
+          +sh;                                                           
+       84 +        continue;                                             
+       85 +      }                                                       
+       86 +      if (with.stmt->getQuery ().getTables ().size () < 2)    
+       87 +        continue;                                             
+       88 +      total++;                                                
+       89 +      bool costOk = closeEnough (with.cost, without.cost, 1e-6
+          +);                                                            
+       90 +      bool withCheck = with.check (allTables);                
+       91 +      bool withoutCheck = without.check (allTables);          
+       92 +      if (costOk && withCheck && withoutCheck)                
+       93 +        good++;                                               
+       94 +      else                                                    
+       95 +        cout << "\n  " << q.name << " mismatch (cost agrees " 
+          +<< costOk << ", with checks " <<                              
+       96 +          withCheck << ", without checks " << withoutCheck << 
+          +")" << flush;                                                 
+       97 +    }                                                         
+       98 +    cout << "\n  " << good << " of " << total << " multi-table
+          + queries agree" << endl;                                      
+       99 +    QUNIT_IS_EQUAL (total, 17);                               
+      100 +    QUNIT_IS_EQUAL (good, total);                             
+      101 +  }                                                           
+      102 +  FALLTHROUGH_INTENDED;                                       
+      103 +  if (runOne) break;                                          
+      104 +                                                              
+      105 +  case 3:                                                     
+      106 +  {                                                           
+      107 +    // with memoization on, every non-empty subset of an n-tab
+          +le query's tables is solved                                   
+      108 +    // exactly once, so the recursive step is called exactly 2
+          +^n - 1 times                                                  
+      109 +    cout << "TEST 3...calls with memoization, exactly 2^n - 1.
+          +.." << flush;                                                 
+      110 +    vector <pair <string, long>> expected =                   
+      111 +      {{"M1", 3}, {"M4", 3}, {"E4", 7}, {"E5", 31}, {"E6", 63}
+          +, {"E7", 127}};                                               
+      112 +    for (auto &e : expected) {                                
+      113 +      Optimized o (allTables, query (e.first).sql, true);     
+      114 +      QUNIT_IS_TRUE (o.ok ());                                
+      115 +      cout << "\n  " << e.first << ": " << o.calls << " calls,
+          + expected " << e.second << flush;                             
+      116 +      QUNIT_IS_EQUAL (o.calls, e.second);                     
+      117 +    }                                                         
+      118 +    cout << endl;                                             
+      119 +  }                                                           
+      120 +  FALLTHROUGH_INTENDED;                                       
+      121 +  if (runOne) break;                                          
+      122 +                                                              
+      123 +  case 4:                                                     
+      124 +  {                                                           
+      125 +    // with memoization off, the call counts are exactly what 
+          +Stage 1 measured: memoization                                 
+      126 +    // on or off never changes a call that would have happened
+          + anyway                                                       
+      127 +    cout << "TEST 4...calls without memoization, exactly the S
+          +tage 1 counts..." << flush;                                   
+      128 +    vector <pair <string, long>> expected = {{"M1", 5}, {"E4",
+          + 37}, {"E5", 4501}};                                          
+      129 +    for (auto &e : expected) {                                
+      130 +      Optimized o (allTables, query (e.first).sql, false);    
+      131 +      QUNIT_IS_TRUE (o.ok ());                                
+      132 +      cout << "\n  " << e.first << ": " << o.calls << " calls,
+          + expected " << e.second << flush;                             
+      133 +      QUNIT_IS_EQUAL (o.calls, e.second);                     
+      134 +    }                                                         
+      135 +    cout << endl;                                             
+      136 +  }                                                           
+      137 +  FALLTHROUGH_INTENDED;                                       
+      138 +  if (runOne) break;                                          
+      139 +                                                              
+      140 +  case 5:                                                     
+      141 +  {                                                           
+      142 +    // the handout's speedup thresholds: E5 at least 10x fewer
+          + calls with memoization, E6 at                                
+      143 +    // least 100x fewer, and E7 (127 calls with memoization) f
+          +inishes in well under 10 seconds                              
+      144 +    cout << "TEST 5...memoization speedup thresholds, and E7 r
+          +untime..." << flush;                                          
+      145 +                                                              
+      146 +    Optimized e5With (allTables, query ("E5").sql, true);     
+      147 +    Optimized e5Without (allTables, query ("E5").sql, false); 
+      148 +    QUNIT_IS_TRUE (e5With.ok () && e5Without.ok ());          
+      149 +    cout << "\n  E5: " << e5With.calls << " with, " << e5Witho
+          +ut.calls << " without" << flush;                              
+      150 +    QUNIT_IS_TRUE (e5With.calls > 0 && e5Without.calls >= 10 *
+          + e5With.calls);                                               
+      151 +                                                              
+      152 +    Optimized e6With (allTables, query ("E6").sql, true);     
+      153 +    Optimized e6Without (allTables, query ("E6").sql, false); 
+      154 +    QUNIT_IS_TRUE (e6With.ok () && e6Without.ok ());          
+      155 +    cout << "\n  E6: " << e6With.calls << " with, " << e6Witho
+          +ut.calls << " without" << flush;                              
+      156 +    QUNIT_IS_TRUE (e6With.calls > 0 && e6Without.calls >= 100 
+          +* e6With.calls);                                              
+      157 +                                                              
+      158 +    Optimized e7With (allTables, query ("E7").sql, true);     
+      159 +    QUNIT_IS_TRUE (e7With.ok ());                             
+      160 +    cout << "\n  E7 with memoization: " << e7With.seconds << "
+          + seconds" << flush;                                           
+      161 +    QUNIT_IS_TRUE (e7With.seconds < 10);                      
+      162 +    cout << endl;                                             
+      163 +  }                                                           
+      164 +  FALLTHROUGH_INTENDED;                                       
+      165 +  if (runOne) break;                                          
+      166 +                                                              
+      167 +  case 6:                                                     
+      168 +  {                                                           
+      169 +    // E6 and E7 both have several subsets reachable by more t
+          +han one split, so memoization                                 
+      170 +    // changes how many times those subsets are solved but mus
+          +t not change which plan is                                    
+      171 +    // found: same scan aliases, same root schema, and every p
+          +redicate (by toString, since                                  
+      172 +    // the two plans are built by separate recursions with sep
+          +arate ExprTreePtr objects)                                    
+      173 +    // sitting under the same set of aliases                  
+      174 +    cout << "TEST 6...plan shape unaffected by memoization (E6
+          +, E7)..." << flush;                                           
+      175 +    for (string name : {"E6", "E7"}) {                        
+      176 +      Optimized with (allTables, query (name).sql, true);     
+      177 +      Optimized without (allTables, query (name).sql, false); 
+      178 +      QUNIT_IS_TRUE (with.ok () && without.ok ());            
+      179 +      if (!with.ok () || !without.ok ())                      
+      180 +        continue;                                             
+      181 +      bool sameScans = scanAliasSet (with.plan) == scanAliasSe
+          +t (without.plan);                                             
+      182 +      bool sameSchema = schemaNames (with.plan) == schemaNames
+          + (without.plan);                                              
+      183 +      bool samePreds = predicateAliasSets (with.plan) == predi
+          +cateAliasSets (without.plan);                                 
+      184 +      cout << "\n  " << name << ": scans " << (sameScans ? "sa
+          +me" : "DIFFERENT") <<                                         
+      185 +        ", root schema " << (sameSchema ? "same" : "DIFFERENT"
+          +) <<                                                          
+      186 +        ", predicate placement " << (samePreds ? "same" : "DIF
+          +FERENT") << flush;                                            
+      187 +      QUNIT_IS_TRUE (sameScans);                              
+      188 +      QUNIT_IS_TRUE (sameSchema);                             
+      189 +      QUNIT_IS_TRUE (samePreds);                              
+      190 +    }                                                         
+      191 +    cout << endl;                                             
+      192 +  }                                                           
+      193 +  FALLTHROUGH_INTENDED;                                       
+      194 +  if (runOne) break;                                          
+      195 +                                                              
+      196 +  case 7:                                                     
+      197 +  {                                                           
+      198 +    // two different queries, run back to back in the same pro
+          +cess (in both orders), must                                   
+      199 +    // still each get their own right cost and checkPlan resul
+          +t.  E1 and E3 both alias a                                    
+      200 +    // table as l; this is exactly what would break if the mem
+          +o table were not cleared at                                   
+      201 +    // the start of every top-level optimizeQueryPlan call    
+      202 +    cout << "TEST 7...two queries back to back, in both orders
+          +..." << flush;                                                
+      203 +    ExampleQuery e1 = query ("E1"), e3 = query ("E3");        
+      204 +                                                              
+      205 +    Optimized a1 (allTables, e1.sql);                         
+      206 +    Optimized a3 (allTables, e3.sql);                         
+      207 +    QUNIT_IS_TRUE (a1.ok () && a3.ok ());                     
+      208 +    cout << "\n  E1 then E3: E1 cost " << a1.cost << " (expect
+          +ed " << e1.cost << "), E3 cost " <<                           
+      209 +      a3.cost << " (expected " << e3.cost << ")" << flush;    
+      210 +    QUNIT_IS_TRUE (closeEnough (a1.cost, e1.cost, 1e-6));     
+      211 +    QUNIT_IS_TRUE (closeEnough (a3.cost, e3.cost, 1e-6));     
+      212 +    QUNIT_IS_TRUE (a1.check (allTables));                     
+      213 +    QUNIT_IS_TRUE (a3.check (allTables));                     
+      214 +                                                              
+      215 +    Optimized b3 (allTables, e3.sql);                         
+      216 +    Optimized b1 (allTables, e1.sql);                         
+      217 +    QUNIT_IS_TRUE (b3.ok () && b1.ok ());                     
+      218 +    cout << "\n  E3 then E1: E3 cost " << b3.cost << " (expect
+          +ed " << e3.cost << "), E1 cost " <<                           
+      219 +      b1.cost << " (expected " << e1.cost << ")" << flush;    
+      220 +    QUNIT_IS_TRUE (closeEnough (b3.cost, e3.cost, 1e-6));     
+      221 +    QUNIT_IS_TRUE (closeEnough (b1.cost, e1.cost, 1e-6));     
+      222 +    QUNIT_IS_TRUE (b3.check (allTables));                     
+      223 +    QUNIT_IS_TRUE (b1.check (allTables));                     
+      224 +    cout << endl;                                             
+      225 +  }                                                           
+      226 +  FALLTHROUGH_INTENDED;                                       
+      227 +  if (runOne) break;                                          
+      228 +                                                              
+      229    default:
+      230      break;
+      231    }  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ Same false-positive linter noise from missing include paths (pre-existing).
+  Let's build and run Stage 3 now.
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ Build succeeded (the diagnostics are just the standalone linter missing
+  scons's include paths, same pattern as before). Let's run it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 48 assertions pass. Now let's rerun the full suite — Stage 1, 2,
+  optUnitTest, and sqlUnitTest with --calls/--no-memo on Examples.sql — to
+  confirm everything is still green together.
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+⏺ All three suites still pass. Let's find Examples.sql and run sqlUnitTest with
+  the requested flags.
+
+⏺ API Error: Your computer went to sleep mid-response. The response 
+  above may be incomplete.
+
+✻ Churned for 15m 41s · done 12:10 AM
+
+❯ Did you complete it, wifi cut out so unsure if that interfered with the       
+  progress                                                                      
+
+⏺ No, the wifi hiccup didn't interfere with anything — all the file edits and
+  builds already completed successfully before that. Here's where things stand:
+
+  - Done: memoization implemented in SFWQuery.cc, new helpers added to
+    TestHelpers.h, Stage 3 tests written in StudentQUnitStage3.cc (7 tests, 48
+    assertions, all passing). Stage 1 (133/133), Stage 2 (39/39), and
+    optUnitTest (16/16) all still pass.
+  - Not yet done: running sqlUnitTest with --calls and --no-memo against
+    Examples.sql, which you asked for as part of the final verification pass.
+
+  Let me finish that now.
+
+  Searched for 1 pattern, ran 3 shell commands (ctrl+o to expand)
+
+⏺ All 21 costs match, all plan checks pass, and every memoized call count is
+  exactly 2^n−1. Now the --no-memo run.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Everything is confirmed. Let me clean up the two scratch output files.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Stage 3 complete — all suites pass
+
+  Implementation (SFWQuery.cc): a static map<set<string>, pair<LogicalOpPtr, 
+  double>> memo at file scope, cleared at the top of the single-argument
+  optimizeQueryPlan on every call. The recursive step builds the key (the set of
+  aliases in allTables) before numCalls++; a hit returns the cached pair with
+  no increment; a miss does the work, increments, and — if memoization is on —
+  stores the result, for both the one-table and join cases.
+
+  New test helpers (TestHelpers.h): scanAliasSet, aliasesUnder,
+  predicateAliasSets — for comparing plan shape between two independently-built
+  trees by predicate text rather than pointer.
+
+  Stage 3 tests (StudentQUnitStage3.cc, 7 tests, 48 assertions, all passing):
+  1. E4 with/without memoization (kept from the stub)
+  2. all 17 multi-table Queries.h queries agree, with and without, on cost and
+     check
+  3. memoized calls == 2ⁿ−1 exactly (M1=3, M4=3, E4=7, E5=31, E6=63, E7=127)
+  4. unmemoized calls match Stage 1's exact counts (M1=5, E4=37, E5=4501)
+  5. E5 ≥10×, E6 ≥100× speedup; E7 memoized runs in 0.087s
+  6. plan shape (scans, root schema, predicate placement) identical with memo
+     on/off for E6 and E7
+  7. E1 then E3 and E3 then E1 each get correct, independent results
+
+  Full suite results:
+  - studentUnitTestStage1: 133/133
+  - studentUnitTestStage2: 39/39
+  - studentUnitTestStage3: 48/48
+  - optUnitTest: 16/16 (the memoization line that could only pass once Stage 3
+    existed now passes: 31 calls with memoization for E5, matching 2⁵−1)
+  - sqlUnitTest myCat . --calls < Examples.sql: exit 0, all 21 costs match, all
+    plan checks pass, every memoized call count is exactly 2ⁿ−1
+  - sqlUnitTest myCat . --calls --no-memo < Examples.sql: exit 0, same 21 costs,
+    same plan checks, call counts match Stage 1's original unmemoized numbers
+    (e.g., E7/J7 at 1,149,877 calls)
+
+  Everything from Stage 1 and 2 still passes, and Stage 3 is fully green. Say go
+  when you want to start the three breaking changes.
+
+✻ Cooked for 1m 9s · done 12:19 AM
+
+❯ yes looks good to me, start the breaking changes                              
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Backed up. Now applying breaking change 1: the memo table is never checked
+  before recomputing, only ever written to.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Removed 3 lines
+      116    if (memoizationIsOn ()) {
+      117      for (auto &t : allTables)
+      118        key.insert (t.first);
+      119 -    auto found = memo.find (key);                             
+      120 -    if (found != memo.end ())                                 
+      121 -      return found->second;                                   
+      119    }
+      120  
+      121    numCalls++;
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ Diff confirmed (same false-positive linter noise as before). Now build
+  everything and run all suites.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All five builds succeeded. Now running all suites.
+
+  Read 1 file, ran 4 shell commands (ctrl+o to expand)
+
+⏺ Background command "cd /Users/chloepark/Desktop/College/COMP432/A7/Build/bin
+&& ./studentUnitTestStage3 2>&1" failed with exit code 11
+
+⏺ Breaking change 1 applied and all four suites run. Now reverting and
+  confirming the baseline is restored.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Good, that's just the restore I made — file is confirmed byte-identical to
+  baseline. Now rebuilding and rerunning everything to confirm we're back to
+  normal.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Everything's back to baseline: 133/133, 39/39, 48/48, 16/16.
+
+  Breaking change 1: summary
+
+  Change: removed the memo.find(key) lookup, keeping only the memo[key] = result
+  write — so the memo table is populated but never consulted.
+
+  Diff:
+        set <string> key;
+        if (memoizationIsOn ()) {
+                for (auto &t : allTables)
+                        key.insert (t.first);
+  -             auto found = memo.find (key);
+  -             if (found != memo.end ())
+  -                     return found->second;
+        }
+
+  Caught by:
+  - studentUnitTestStage3, Test 1: with.calls == 7 fails (got 37); without.calls
+    > with.calls fails (both 37)
+  - studentUnitTestStage3, Test 3: every exact-2ⁿ−1 assertion fails (M1 got 5
+    not 3, E4 got 37 not 7, E5 got 4501 not 31, E6 got 66605 not 63, E7 got
+    1149877 not 127)
+  - studentUnitTestStage3, Test 5: both speedup-threshold assertions fail (E5
+    and E6 show no speedup), and as a side effect E7 now takes 18.2s, failing
+    the < 10 runtime assertion too
+  - optUnitTest, Test 6: the >= 10 * with.calls assertion fails (4501 calls both
+    with and without)
+
+  Not caught by: studentUnitTestStage1, studentUnitTestStage2, or Stage 3 Tests
+  2/4/6/7 — correctness (cost, check(), plan shape) is completely unaffected by
+  this change, since every call still does the same work and returns the same
+  answer; only the call count changes.
+
+  Back to baseline and confirmed. Say go for breaking change 2 (the memo table
+  is never cleared between queries).
+
+✻ Crunched for 6m 34s · done 12:30 AM
+
+❯ looks good, go ahead with breaking change 2, same process                     
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Removed 2 lines
+      71  // are in tablesToProcess as (name, alias) pairs, and its predi
+          cates in getAllPredicates ()
+      72  pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map 
+          <string, MyDB_TablePtr> &allTables) {
+      73  
+      74 -  memo.clear ();                                               
+      75 -                                                               
+      74    // T: the query's tables, keyed by alias, each renamed with M
+          yDB_Table :: alias
+      75    map <string, MyDB_TablePtr> aliasedTables;
+      76    for (auto &p : getTables ())
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ Diff confirmed (same false-positive linter noise as before). Now rebuild and
+  run all suites.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All build. Running the suites — using background/timeout protection in case of
+  a crash like last time.
+
+  Read 1 file, ran 10 shell commands (ctrl+o to expand)
+
+⏺ Background command "cd /Users/chloepark/Desktop/College/COMP432/A7/Build/bin
+SP=/private/tmp/claude-501/-Users-chloepark-Desktop-College-COMP432-A7/8fc866fc-
+f64a-46d7-a5cb-e970effd2dee/scratchpad/stage3-breaks
+./studentUnitTestStage3 > "$SP/s3.out" 2>&1; echo "stage3 exit=$?"" completed
+(exit code 0)
+
+⏺ Stage 3 finished: 48 tests, 34 ok, 14 failed. Exactly Test 7 (both orders)
+  caught the cross-query contamination, plus Test 2 and Test 6 picked up
+  secondary damage. Let's look at the full picture.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Breaking change 2 is thoroughly caught. Let's revert and confirm the baseline
+  is restored.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ That's just my own restore — confirmed byte-identical to baseline. Rebuilding
+  and rerunning all four suites.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ Everything's back to baseline: 133/133, 39/39, 48/48, 16/16.
+
+  Breaking change 2: summary
+
+  Change: removed memo.clear (); from the top of the single-argument
+  optimizeQueryPlan, so the memo table is never reset — it accumulates across
+  every query optimized in the process, not just within one query.
+
+  Diff:
+   pair <LogicalOpPtr, double> SFWQuery :: optimizeQueryPlan (map <string,
+  MyDB_TablePtr> &allTables) {
+
+  -     memo.clear ();
+  -
+        // T: the query's tables, keyed by alias, each renamed with MyDB_Table ::
+  alias
+
+  Caught by, dramatically:
+  - studentUnitTestStage3, Test 7 (purpose-built for exactly this): E1 then E3 —
+    E3's cost comes back as 500002 instead of 500073, and a3.check() fails,
+    because the single-table subset {l} that E3 needs got served E1's cached
+    scan (schema {l_l_comment}, E1's own predicates) instead of being recomputed
+    for E3's own schema and predicates. Same failure in the reverse order (E3
+    then E1).
+  - studentUnitTestStage1: far more damage than Test 7 alone — since all 21
+    queries run in one process with no reset, contamination cascades across the
+    whole suite: 41 of 133 assertions fail, including several wrong costs (E2,
+    E3, E6, J3, J6, M1, M2, M3), not just check() rejections.
+  - optUnitTest Test 6: E5 fails check() and the 10× speedup assertion, for the
+    same reason.
+  - Stage 3 Test 2 (17-query sweep): only 2 of 17 queries still agree.
+  - Stage 3 Test 3: every memoized call count reads 0, since by the time that
+    test runs, every subset it asks for is already stale-cached from earlier
+    tests in the same process.
+  - Stage 3 Test 6 (plan-shape comparison): E6's predicate placement differs
+    between memo-on and memo-off, since memo-on is now serving contaminated
+    subsets.
+
+  Not caught by: studentUnitTestStage2's own run, since it only re-checks plans
+  the optimizer itself produced in isolation-ish sequences that happened not to
+  collide for its specific alias set in that run — correctness held there by
+  luck of which aliases happened to repeat, not by design (the moment a stale
+  subset slips in, as in Stage 1, it fails immediately).
+
+  Back to baseline and confirmed. Say go for breaking change 3 (numCalls
+  incremented even on a memo hit).
+
+✻ Cooked for 3m 21s · done 12:40 AM
+
+❯  looks good, go ahead with breaking change 3, same process                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(~/Desktop/College/COMP432/A7/Main/Execution/source/SFWQuery.cc)
+  ⎿  Added 3 lines, removed 1 line
+      117      for (auto &t : allTables)
+      118        key.insert (t.first);
+      119      auto found = memo.find (key);
+      120 -    if (found != memo.end ())                                 
+      120 +    if (found != memo.end ()) {                               
+      121 +      numCalls++;                                             
+      122        return found->second;
+      123 +    }                                                         
+      124    }
+      125  
+      126    numCalls++;
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Found 10 new diagnostic issues in 1 file (ctrl+o to expand)
+
+⏺ Diff confirmed (linter noise unrelated, as before). Now rebuild and run all
+  suites.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ Caught, with an instructive detail: optUnitTest's 10× threshold on E5 still
+  (barely) passes at this corruption level, but Stage 3 Test 5's 100× threshold
+  on E6 catches it. Reverting now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ That's my own restore — confirmed byte-identical to baseline. Rebuilding and
+  running all four suites.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Everything's back to baseline: 133/133, 39/39, 16/16, 48/48.
+
+  Breaking change 3: summary
+
+  Change: incremented numCalls on a memo hit too, not just on real work.
+
+  Diff:
+                auto found = memo.find (key);
+  -             if (found != memo.end ())
+  +             if (found != memo.end ()) {
+  +                     numCalls++;
+                        return found->second;
+  +             }
+        }
+
+  Caught by:
+  - studentUnitTestStage3, Test 1: with.calls == 7 fails for E4 (got 25)
+  - studentUnitTestStage3, Test 3: every exact-2ⁿ−1 assertion fails (M1 got 5,
+    E4 got 25, E5 got 361, E6 got 1205, E7 got 3865)
+  - studentUnitTestStage3, Test 5: the E6 100× speedup threshold fails
+    (66605/1205 ≈ 55×)
+
+  Not caught by: studentUnitTestStage1, studentUnitTestStage2, Stage 3 Tests
+  2/4/6/7, or — notably — optUnitTest. The corruption inflates the count by
+  roughly how many times each subset gets re-requested, which for E5 only pushed
+  the ratio down to ~12.5×, still clearing optUnitTest's 10× bar. Only Stage
+  3's stricter 100× threshold on the larger E6 query actually catches this
+  change; optUnitTest's own threshold is too lenient for it. Correctness (cost,
+  check(), plan shape) is untouched, since the hit still returns the right
+  cached answer — only the bookkeeping is wrong.
+
+  ---
+
+  Final summary table
+
+  #: 1
+  Breaking change: Memo table never checked, only written
+  Caught by: Stage 3 Test 1, 3, 5; optUnitTest Test 6
+  How it showed up: Calls equal the unmemoized count everywhere (no speedup); E7
+
+  runtime jumped to 18.2s
+  ────────────────────────────────────────
+  #: 2
+  Breaking change: Memo table never cleared between queries
+  Caught by: Stage 3 Test 7 (designed for this); also Stage 1 (41/133 failures,
+  including wrong costs); optUnitTest Test 6; Stage 3 Tests 2, 3, 6
+  How it showed up: E3 run after E1 got E1's stale cached scan for alias l:
+  wrong
+  cost (500002 vs 500073) and check() rejection, in both orders
+  ────────────────────────────────────────
+  #: 3
+  Breaking change: numCalls incremented on a memo hit
+  Caught by: Stage 3 Test 1, 3, 5
+  How it showed up: Call counts inflated well above 2ⁿ−1 (e.g., E5: 361 vs 31);
+  only the stricter 100× threshold (E6) caught it — optUnitTest's 10× threshold
+   (E5) still passed by coincidence
+
+  All three breaking changes were caught, each undone, and the baseline is
+  confirmed restored (133/39/16/48, all passing). Stage 3 is complete.
 ----------------------------------------------------------------------

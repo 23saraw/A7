@@ -96,7 +96,7 @@
 
 #if ! defined YYSTYPE && ! defined YYSTYPE_IS_DECLARED
 typedef union YYSTYPE
-#line 13 "/Users/sarawan/Downloads/A7/Main/SQL/source/Parser.y"
+#line 13 "/Users/chloepark/Desktop/College/COMP432/A7/Main/SQL/source/Parser.y"
 {
 	struct SQLStatement *myStatement;
 	struct SFWQuery *mySelectQuery;
@@ -112,7 +112,7 @@ typedef union YYSTYPE
 	double myDouble;
 }
 /* Line 1529 of yacc.c.  */
-#line 116 "/Users/sarawan/Downloads/A7/Main/SQL/source/Parser.h"
+#line 116 "/Users/chloepark/Desktop/College/COMP432/A7/Main/SQL/source/Parser.h"
 	YYSTYPE;
 # define yystype YYSTYPE /* obsolescent; will be withdrawn */
 # define YYSTYPE_IS_DECLARED 1

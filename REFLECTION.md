@@ -1,13 +1,21 @@
 # A7 reflection
 
-Half a page, written after Stage 3.
-
 ## Which role in the pseudocode was hardest to map onto MyDB (T, C, A, getStats, allSubsets, "refers only to the left", ...), and what in the code base settled it?
+
+Item 3, "refers only to the left," was the hardest, mostly because of a case the pseudocode just doesn't mention: what happens to a disjunction that touches both sides or one that touches no table at all, like `WHERE 1 < 2`. The assignment handout also never says where a constant predicate should go, and `referencesTable` only tells you what a disjunction mentions, not where to put it if it mentions nothing. I figured it out by computing it: `select r.r_name from region as r, nation as n where 1 < 2` costs 71.667 if `1 < 2` stays at the root join, but only 55 if it gets pushed down into a scan, since `costSelection`'s 1/3 factor for a comparison only applies if the predicate is actually sitting at that scan. That arithmetic is what showed me that a predicate touching neither side has to stay at the top, not anything in `MyDB_LogicalOps.h`, and it's exactly what breaking change 4 in Stage 1 tested for.
 
 ## Which of your breaking changes did none of your existing tests catch, and what did that tell you about your tests?
 
+Honestly, all ten ended up getting caught, but a few of them by only one test, which worried me more than if they'd been missed completely. Stage 1's reversed-leftCNF and dropped-leftAtts changes didn't move any cost at all, so a predicate-order check and a schema check were the only things that noticed them. The one that actually surprised me was Stage 3: incrementing numCalls on a memo hit doesn't touch the cost or the plan at all, and the only thing that caught it was my own E6 100x speedup assertion, since the 10x check on E5 that's already in optUnitTest still passed, just not by much. If I just trusted the initial tests in the starter code, that bug would have not been caught. 
+
 ## Where did your checkPlan and your optimizer disagree (the checker rejected a plan the optimizer produced, or accepted one you knew was wrong), and who was right?
 
-## Why is the set of tables enough as the memo table's key, even though the plan it returns carries predicates and a schema?  How did you convince yourself?
+They never actually disagreed on a plan either one produced for real, but they came close during Stage 2's open questions. My first instinct for rule 12 was to compare predicates by pointer, which would've made the checker reject a totally correct plan from a second, independent `Optimized` call on the same query, since parsing the query again builds brand new `ExprTree` objects for the same text. I caught that before any code was written and specified comparing predicates by their printed form instead of their pointers. Stage 2 breaking change 2 ended up proving I was right: switching back to pointer comparison made the checker reject E5's own plan under Test 4, which was the false rejection I was trying to avoid in the first place.
+
+## Why is the set of tables enough as the memo table's key, even though the plan it returns carries predicates and a schema? How did you convince yourself?
+
+leftCNF for a subset only ever keeps the disjunctions whose tables are entirely inside that subset, and topCNF/leftAtts only add back whatever some predicate or the query's own output needs from outside it. So the predicates and attributes a subset gets handed depend only on the subset itself and the query's original CNF and attribute list, not on which split or which ancestor got you there. I checked this on E6's subset {s, n}: it shows up once as the left side of one split and once as the right side of the opposite split, and both times it gets exactly the predicate `s.s_nationkey = n.n_nationkey` and exactly the same attributes. The breaking changes backed this up. The two bugs that only touched memo bookkeeping, never checking it and miscounting hits, never changed a single cost or plan, which is what you'd expect if the key were actually right. The only one that broke a real answer was breaking the clearing and that's a lifecycle bug not a key bug.
 
 ## What did the AI get wrong, and how did you find out?
+
+The AI we were working with wrote checkPlan's cost-mismatch message to print both the claimed cost and its own recomputed cost at the default stream precision, so two numbers that were actually different printed as the same truncated value. The message was supposed to show exactly where the two costs disagreed, and instead it just showed the same number twice. It caught this on its own after noticing the message wasn't actually useful for seeing the mismatch, and fixed it by printing at a higher precision instead.

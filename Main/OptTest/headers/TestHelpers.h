@@ -248,6 +248,43 @@ inline LogicalOpPtr scanWith (LogicalOpPtr scanOp, MyDB_TablePtr input, MyDB_Tab
 		output != nullptr ? output : s->getOutputTable (), stats != nullptr ? stats : s->getStats (), p);
 }
 
+/***** Stage 3: comparing plan shape across memoization on/off *****/
+
+// the scan aliases under every op, bottom up
+inline void aliasesUnder (LogicalOpPtr op, map <LogicalOp *, set <string>> &under) {
+	if (op->isTableScan ()) {
+		under[op.get ()] = {scanAlias (op->toTableScan ())};
+		return;
+	}
+	LogicalJoin *j = op->toJoin ();
+	aliasesUnder (j->getLeftInput (), under);
+	aliasesUnder (j->getRightInput (), under);
+	set <string> u = under[j->getLeftInput ().get ()];
+	for (auto &a : under[j->getRightInput ().get ()])
+		u.insert (a);
+	under[op.get ()] = u;
+}
+
+// the set of scan aliases anywhere in a plan
+inline set <string> scanAliasSet (LogicalOpPtr plan) {
+	set <string> res;
+	for (auto &s : scans (plan))
+		res.insert (scanAlias (s));
+	return res;
+}
+
+// for every predicate applied somewhere in the plan (keyed by toString, so two separately built
+// plans can be compared), the set of scan aliases under the op that applies it
+inline map <string, set <string>> predicateAliasSets (LogicalOpPtr plan) {
+	map <LogicalOp *, set <string>> under;
+	aliasesUnder (plan, under);
+	map <string, set <string>> res;
+	for (auto &op : collectOps (plan))
+		for (auto &p : opPredicates (op))
+			res[p->toString ()] = under[op.get ()];
+	return res;
+}
+
 // relative comparison of two costs
 inline bool closeEnough (double a, double b, double rel = 1e-6) {
 	double m = max (1.0, max (fabs (a), fabs (b)));
